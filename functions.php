@@ -28,14 +28,21 @@ function vetsept_enqueue_assets() {
         wp_get_theme()->get('Version')
     );
     
-    // Inline script for AJAX
+    // Inline script for AJAX and modal behavior
     wp_enqueue_script('jquery');
-    $script = 'var vetseptTheme = ' . wp_json_encode(array(
+    wp_enqueue_script(
+        'vetsept-script',
+        get_template_directory_uri() . '/assets/js/vetsept.js',
+        array('jquery'),
+        wp_get_theme()->get('Version'),
+        true
+    );
+
+    wp_localize_script('vetsept-script', 'vetseptTheme', array(
         'ajaxUrl' => admin_url('admin-ajax.php'),
         'contactFormNonce' => wp_create_nonce('vetsept_ajax_contact_form'),
         'whatsappTrackNonce' => wp_create_nonce('vetsept_track_whatsapp_click'),
-    )) . ';';
-    wp_add_inline_script('jquery', $script, 'before');
+    ));
 }
 add_action('wp_enqueue_scripts', 'vetsept_enqueue_assets');
 
@@ -50,6 +57,20 @@ add_action('after_setup_theme', 'vetsept_theme_setup');
  * Register Leads Custom Post Type
  */
 function vetsept_register_cpts() {
+    register_post_type('vetsept_form', array(
+        'labels' => array(
+            'name' => 'Formularios',
+            'singular_name' => 'Formulario',
+            'menu_name' => 'Formularios',
+        ),
+        'public' => false,
+        'show_ui' => true,
+        'show_in_menu' => true,
+        'supports' => array('title', 'custom-fields'),
+        'menu_icon' => 'dashicons-feedback',
+        'capability_type' => 'post',
+    ));
+
     register_post_type('biotsept_lead', array(
         'labels' => array(
             'name' => 'Leads Web',
@@ -127,11 +148,10 @@ function vetsept_ajax_contact_form() {
         wp_send_json_error(array('message' => 'Completa nombre y email válidos para enviar la solicitud.'), 400);
     }
 
-    $title_company = $company ? $company : 'Sin empresa';
     $post_id = wp_insert_post(array(
-        'post_title' => sprintf('Lead: %1$s - %2$s', $name, $title_company),
+        'post_title' => sprintf('Contacto: %1$s', $name),
         'post_status' => 'publish',
-        'post_type' => 'biotsept_lead',
+        'post_type' => 'vetsept_form',
     ));
 
     if (!is_wp_error($post_id) && $post_id) {
@@ -247,3 +267,71 @@ function vetsept_track_whatsapp_click() {
 }
 add_action('wp_ajax_vetsept_track_whatsapp_click', 'vetsept_track_whatsapp_click');
 add_action('wp_ajax_nopriv_vetsept_track_whatsapp_click', 'vetsept_track_whatsapp_click');
+
+/**
+ * Auto-create legal pages on theme activation if they don't exist.
+ * Each page is assigned its corresponding page template.
+ */
+function vetsept_create_legal_pages() {
+    $pages = array(
+        array(
+            'title'    => 'Contacto',
+            'slug'     => 'contacto',
+            'template' => 'page-contacto.php',
+            'content'  => '',
+        ),
+        array(
+            'title'    => 'Términos y Condiciones',
+            'slug'     => 'terminos-y-condiciones',
+            'template' => 'page-terminos-y-condiciones.php',
+            'content'  => '',
+        ),
+        array(
+            'title'    => 'Política de Privacidad',
+            'slug'     => 'politica-de-privacidad',
+            'template' => 'page-politica-de-privacidad.php',
+            'content'  => '',
+        ),
+    );
+
+    foreach ( $pages as $page_data ) {
+        // Check if page with this slug already exists
+        $existing = get_page_by_path( $page_data['slug'], OBJECT, 'page' );
+        if ( $existing ) {
+            // Make sure the template is assigned even if page already exists
+            if ( get_post_meta( $existing->ID, '_wp_page_template', true ) !== $page_data['template'] ) {
+                update_post_meta( $existing->ID, '_wp_page_template', $page_data['template'] );
+            }
+            continue;
+        }
+
+        $page_id = wp_insert_post( array(
+            'post_title'   => $page_data['title'],
+            'post_name'    => $page_data['slug'],
+            'post_status'  => 'publish',
+            'post_type'    => 'page',
+            'post_content' => $page_data['content'],
+        ) );
+
+        if ( ! is_wp_error( $page_id ) && $page_id ) {
+            update_post_meta( $page_id, '_wp_page_template', $page_data['template'] );
+        }
+    }
+
+    // Flush rewrite rules so slugs work immediately
+    flush_rewrite_rules();
+}
+add_action( 'after_switch_theme', 'vetsept_create_legal_pages' );
+
+/**
+ * Also run on init in case pages were deleted or theme was not re-activated.
+ * Only runs once per day using a transient.
+ */
+function vetsept_ensure_legal_pages() {
+    if ( get_transient( 'vetsept_legal_pages_checked' ) ) {
+        return;
+    }
+    vetsept_create_legal_pages();
+    set_transient( 'vetsept_legal_pages_checked', true, DAY_IN_SECONDS );
+}
+add_action( 'init', 'vetsept_ensure_legal_pages' );
